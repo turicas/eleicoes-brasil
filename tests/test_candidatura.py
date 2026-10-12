@@ -686,3 +686,122 @@ class TestConsertaCandidatura:
         assert consulta_conserta(banco, "SELECT cpf FROM candidatura_final;") == "11111111111"
         with pytest.raises(subprocess.CalledProcessError):
             consulta_conserta(banco, "INSERT INTO titulo_cpf SELECT * FROM titulo_cpf;")
+
+    def _cria_tabelas_anteriores(self, diretorio, banco):
+        for tabela in ("filiacao_orig", "candidatura_orig", "titulo_cpf", "candidatura_final"):
+            consulta_conserta(banco, f"CREATE TABLE {tabela} AS SELECT 'anterior'::text AS marcador;")
+        (diretorio / "data/output/candidatura_final.csv.gz").write_bytes("saída anterior".encode("utf-8"))
+
+    def _verifica_saida_anterior(self, diretorio, banco, tabelas):
+        for tabela in tabelas:
+            assert consulta_conserta(banco, f"SELECT marcador FROM {tabela};") == "anterior"
+        assert (diretorio / "data/output/candidatura_final.csv.gz").read_bytes() == "saída anterior".encode("utf-8")
+
+    def test_erro_na_instalacao_sql_interrompe_e_reverte_funcoes(self, ambiente_conserta):
+        diretorio, banco = ambiente_conserta
+        self._cria_tabelas_anteriores(diretorio, banco)
+        arquivo = diretorio / "sql/urlid.sql"
+        arquivo.write_text(arquivo.read_text(encoding="utf-8") + "\nSELECT 1 / 0;\n", encoding="utf-8")
+        with pytest.raises(subprocess.CalledProcessError):
+            executa_conserta(diretorio, banco)
+        self._verifica_saida_anterior(
+            diretorio, banco, ("filiacao_orig", "candidatura_orig", "titulo_cpf", "candidatura_final")
+        )
+        assert consulta_conserta(banco, "SELECT to_regprocedure('person_uuid(text,text)') IS NULL;") == "t"
+        assert (
+            consulta_conserta(banco, "SELECT COUNT(*) FROM pg_extension WHERE extname IN ('unaccent', 'uuid-ossp');")
+            == "0"
+        )
+
+    def test_erro_no_mapa_preserva_mapa_e_saida_anteriores(self, ambiente_conserta):
+        diretorio, banco = ambiente_conserta
+        self._cria_tabelas_anteriores(diretorio, banco)
+        prepara_dados_conserta(
+            diretorio,
+            [{"titulo_eleitoral": "9223372036854775808", "cpf": ""}],
+            [{"titulo_eleitor": "9223372036854775808", "cpf": "11111111111"}],
+        )
+        with pytest.raises(subprocess.CalledProcessError):
+            executa_conserta(diretorio, banco)
+        self._verifica_saida_anterior(diretorio, banco, ("titulo_cpf", "candidatura_final"))
+
+    def test_erro_na_tabela_final_reverte_remocao_e_nao_exporta(self, ambiente_conserta):
+        diretorio, banco = ambiente_conserta
+        self._cria_tabelas_anteriores(diretorio, banco)
+        arquivo = diretorio / "sql/urlid.sql"
+        arquivo.write_text(
+            arquivo.read_text(encoding="utf-8")
+            + """
+CREATE OR REPLACE FUNCTION person_uuid(cpf TEXT, nome TEXT) RETURNS UUID AS $$
+BEGIN
+  RAISE EXCEPTION 'Falha sintética na geração do UUID';
+END; $$ LANGUAGE plpgsql;
+""",
+            encoding="utf-8",
+        )
+        with pytest.raises(subprocess.CalledProcessError):
+            executa_conserta(diretorio, banco)
+        self._verifica_saida_anterior(diretorio, banco, ("candidatura_final",))
+        assert consulta_conserta(banco, "SELECT cpf FROM titulo_cpf;") == "11111111111"
+
+    @pytest.mark.parametrize("origem,tabela", [("filiacao", "filiacao_orig"), ("candidatura", "candidatura_orig")])
+    def test_erro_de_importacao_preserva_tabela_anterior(self, ambiente_conserta, origem, tabela):
+        diretorio, banco = ambiente_conserta
+        self._cria_tabelas_anteriores(diretorio, banco)
+        if origem == "filiacao":
+            (diretorio / "data/output/filiacao_partidaria.csv.gz").write_bytes("gzip inválido".encode("utf-8"))
+        else:
+            prepara_dados_conserta(
+                diretorio,
+                [{"ano": "inválido", "titulo_eleitoral": "1234", "cpf": ""}],
+                [{"titulo_eleitor": "1234", "cpf": "11111111111"}],
+            )
+        with pytest.raises(subprocess.CalledProcessError):
+            executa_conserta(diretorio, banco)
+        self._verifica_saida_anterior(diretorio, banco, (tabela, "titulo_cpf", "candidatura_final"))
+
+    @pytest.mark.parametrize("tabela", ["filiacao_orig", "candidatura_orig"])
+    def test_erro_na_substituicao_da_importacao_preserva_tabela_e_dependencia(self, ambiente_conserta, tabela):
+        diretorio, banco = ambiente_conserta
+        self._cria_tabelas_anteriores(diretorio, banco)
+        consulta_conserta(banco, f"CREATE VIEW referencia_anterior AS SELECT marcador FROM {tabela};")
+        with pytest.raises(subprocess.CalledProcessError):
+            executa_conserta(diretorio, banco)
+        self._verifica_saida_anterior(
+            diretorio, banco, (tabela, "referencia_anterior", "titulo_cpf", "candidatura_final")
+        )
+
+    def test_erro_de_renomeacao_reverte_remocao_da_tabela_importada(self, ambiente_conserta):
+        diretorio, banco = ambiente_conserta
+        self._cria_tabelas_anteriores(diretorio, banco)
+        consulta_conserta(
+            banco,
+            """
+CREATE FUNCTION impede_alteracao() RETURNS event_trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'Falha sintética na alteração da tabela';
+END; $$ LANGUAGE plpgsql;
+CREATE EVENT TRIGGER impede_alteracao ON ddl_command_start
+  WHEN TAG IN ('ALTER TABLE') EXECUTE FUNCTION impede_alteracao();
+""",
+        )
+        with pytest.raises(subprocess.CalledProcessError):
+            executa_conserta(diretorio, banco)
+        self._verifica_saida_anterior(
+            diretorio, banco, ("filiacao_orig", "candidatura_orig", "titulo_cpf", "candidatura_final")
+        )
+
+    def test_execucao_bem_sucedida_substitui_tabelas_anteriores(self, ambiente_conserta):
+        diretorio, banco = ambiente_conserta
+        self._cria_tabelas_anteriores(diretorio, banco)
+        executa_conserta(diretorio, banco)
+        assert consulta_conserta(banco, "SELECT cpf FROM filiacao_orig;") == "11111111111"
+        assert consulta_conserta(banco, "SELECT titulo_eleitoral FROM candidatura_orig;") == "001234"
+        assert consulta_conserta(banco, "SELECT cpf FROM titulo_cpf;") == "11111111111"
+        assert consulta_conserta(banco, "SELECT cpf FROM candidatura_final;") == "11111111111"
+        with gzip.open(
+            diretorio / "data/output/candidatura_final.csv.gz", "rt", encoding="utf-8", newline=""
+        ) as entrada:
+            resultado = list(csv.DictReader(entrada))
+        assert len(resultado) == 1
+        assert resultado[0]["cpf"] == "11111111111"

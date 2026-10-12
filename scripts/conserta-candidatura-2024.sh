@@ -39,13 +39,13 @@
 #     time rows pgexport $DATABASE_URL "$(cat /tmp/filiacao.sql)" data/output/filiacao_partidaria.csv.gz
 #     rm /tmp/filiacao.sql
 
-set -e
+set -eo pipefail
 
 function log() {
 	echo "[$(date --iso=seconds)] $@";
 }
 function execsql() {
-	time echo "$@" | psql --no-psqlrc "$DATABASE_URL";
+	time psql --no-psqlrc --set=ON_ERROR_STOP=1 "$DATABASE_URL" <<< "$1";
 }
 
 filiacao_csv="data/output/filiacao_partidaria.csv.gz"
@@ -63,29 +63,42 @@ elif [[ ! -e $candidatura_csv ]]; then
 fi
 
 log "Instalando funções URLid"
-psql --no-psqlrc "$DATABASE_URL" -f sql/urlid.sql
+psql --no-psqlrc --set=ON_ERROR_STOP=1 --single-transaction "$DATABASE_URL" -f sql/urlid.sql
 
-execsql "DROP TABLE IF EXISTS filiacao_orig"
+execsql "DROP TABLE IF EXISTS filiacao_orig_nova"
 rows pgimport \
 	--input-encoding=utf-8 \
 	--schema=:text: \
 	--dialect=excel \
 	"${filiacao_csv}" \
 	"$DATABASE_URL" \
-	filiacao_orig
+	filiacao_orig_nova
+execsql "
+BEGIN;
+DROP TABLE IF EXISTS filiacao_orig;
+ALTER TABLE filiacao_orig_nova RENAME TO filiacao_orig;
+COMMIT;
+"
 
-execsql "DROP TABLE IF EXISTS candidatura_orig"
+execsql "DROP TABLE IF EXISTS candidatura_orig_nova"
 rows pgimport \
 	--input-encoding=utf-8 \
 	--schema=schema/candidatura.csv \
 	--dialect=excel \
 	"${candidatura_csv}" \
 	"$DATABASE_URL" \
-	candidatura_orig
+	candidatura_orig_nova
+execsql "
+BEGIN;
+DROP TABLE IF EXISTS candidatura_orig;
+ALTER TABLE candidatura_orig_nova RENAME TO candidatura_orig;
+COMMIT;
+"
 
 log "Criando tabela com mapeamento de títulos de eleitor com CPFs"
-execsql "DROP TABLE IF EXISTS titulo_cpf"
 query="
+BEGIN;
+DROP TABLE IF EXISTS titulo_cpf;
 CREATE TABLE titulo_cpf AS
   WITH temp AS (
     SELECT DISTINCT
@@ -117,12 +130,14 @@ CREATE TABLE titulo_cpf AS
   GROUP BY titulo_chave
     HAVING COUNT(DISTINCT cpf) = 1; -- Descarta títulos que possuam mais de um CPF
 ALTER TABLE titulo_cpf ADD PRIMARY KEY (titulo_chave);
+COMMIT;
 "
 execsql "$query"
 
 log "Criando tabela final de candidatura"
-execsql "DROP TABLE IF EXISTS candidatura_final"
 query="
+BEGIN;
+DROP TABLE IF EXISTS candidatura_final;
 CREATE TABLE candidatura_final AS
   SELECT
     CASE
@@ -217,7 +232,8 @@ CREATE TABLE candidatura_final AS
     LEFT JOIN titulo_cpf AS t
       ON NULLIF(REGEXP_REPLACE(c.titulo_eleitoral, '[^0-9]', '', 'g'), '')::bigint
        = t.titulo_chave
-  ) AS t
+  ) AS t;
+COMMIT;
 "
 execsql "$query"
 

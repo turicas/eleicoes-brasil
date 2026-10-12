@@ -50,6 +50,12 @@ Algumas etapas de normalização são necessárias para facilitar análises e co
     agrupadas em ordem alfabética.
   - A tabela histórica `candidatura` preserva seus nomes originais por compatibilidade com sistemas legados.
 
+O script `scripts/conserta-candidatura-2024.sh` cruza títulos pela mesma chave numérica usada no agrupamento,
+sem alterar o título original na saída. Só usa mapeamentos com um único CPF por chave. Erros SQL interrompem a
+execução; importações são feitas em tabelas de preparação antes da substituição transacional. A proteção é por
+etapa: uma falha preserva a tabela anterior daquela etapa, mas não reverte etapas já concluídas. Durante a
+importação, é necessário espaço para manter a tabela anterior e a nova simultaneamente.
+
 > Nota: nem todos os códigos/descrição foram normalizados (alguns apresentam inconsistências ainda não resolvidas e
 > serão feitos em breve).
 
