@@ -89,7 +89,7 @@ query="
 CREATE TABLE titulo_cpf AS
   WITH temp AS (
     SELECT DISTINCT
-      c.titulo_eleitoral,
+      NULLIF(REGEXP_REPLACE(c.titulo_eleitoral, '[^0-9]', '', 'g'), '')::bigint AS titulo_chave,
       RIGHT('00000000000' || f.cpf, 11) AS cpf
     FROM candidatura_orig AS c
     INNER JOIN filiacao_orig AS f
@@ -102,7 +102,7 @@ CREATE TABLE titulo_cpf AS
     UNION
 
     SELECT DISTINCT
-      c.titulo_eleitoral,
+      NULLIF(REGEXP_REPLACE(c.titulo_eleitoral, '[^0-9]', '', 'g'), '')::bigint AS titulo_chave,
       RIGHT('00000000000' || c.cpf, 11) AS cpf
     FROM candidatura_orig AS c
     WHERE
@@ -110,11 +110,13 @@ CREATE TABLE titulo_cpf AS
       AND COALESCE(c.cpf, '') NOT IN ('', '00000000004', '4', '-4')
   )
   SELECT
-    titulo_eleitoral,
+    titulo_chave,
     STRING_AGG(DISTINCT cpf, '') AS cpf
   FROM temp
-  GROUP BY titulo_eleitoral
-    HAVING COUNT(DISTINCT cpf) = 1 -- Descarta títulos que possuam mais de um CPF
+  WHERE titulo_chave IS NOT NULL
+  GROUP BY titulo_chave
+    HAVING COUNT(DISTINCT cpf) = 1; -- Descarta títulos que possuam mais de um CPF
+ALTER TABLE titulo_cpf ADD PRIMARY KEY (titulo_chave);
 "
 execsql "$query"
 
@@ -214,7 +216,7 @@ CREATE TABLE candidatura_final AS
     FROM candidatura_orig AS c
     LEFT JOIN titulo_cpf AS t
       ON NULLIF(REGEXP_REPLACE(c.titulo_eleitoral, '[^0-9]', '', 'g'), '')::bigint
-       = NULLIF(REGEXP_REPLACE(t.titulo_eleitoral, '[^0-9]', '', 'g'), '')::bigint
+       = t.titulo_chave
   ) AS t
 "
 execsql "$query"

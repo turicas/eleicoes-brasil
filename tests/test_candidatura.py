@@ -1,5 +1,11 @@
+import csv
+import gzip
+import os
+import shutil
+import subprocess
 import tempfile
 import unittest
+import uuid
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -537,3 +543,146 @@ def test_limite_de_despesa_sentinela_e_ausencia(candidatura_sentinelas, valor):
     candidatura_sentinelas["despesa_maxima_campanha"] = valor
     resultado = converte_candidatura_sentinelas(CandidaturaExtractor(), candidatura_sentinelas)
     assert resultado["despesa_maxima_campanha"] == ""
+
+
+def consulta_conserta(banco, sql):
+    resultado = subprocess.run(
+        ["psql", "--no-psqlrc", "--set=ON_ERROR_STOP=1", "--tuples-only", "--no-align", banco],
+        input=sql,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=5,
+    )
+    return resultado.stdout.strip()
+
+
+def grava_csv_conserta(arquivo, campos, registros):
+    arquivo.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(arquivo, "wt", encoding="utf-8", newline="") as saida:
+        writer = csv.DictWriter(saida, fieldnames=campos)
+        writer.writeheader()
+        writer.writerows(registros)
+
+
+def prepara_dados_conserta(diretorio, candidaturas, filiacoes):
+    with (diretorio / "schema/candidatura.csv").open(encoding="utf-8", newline="") as entrada:
+        campos = [registro["field_name"] for registro in csv.DictReader(entrada)]
+    registros = []
+    for indice, candidatura in enumerate(candidaturas, start=1):
+        registro = dict.fromkeys(campos, "")
+        registro.update(
+            ano="2024",
+            candidatura_uuid=str(uuid.UUID(int=indice)),
+            numero_sequencial=str(indice),
+            nome="ANA MARIA",
+            nome_exibicao="Ana Maria",
+        )
+        registro.update(candidatura)
+        registros.append(registro)
+    grava_csv_conserta(diretorio / "data/output/candidatura.csv.gz", campos, registros)
+    grava_csv_conserta(diretorio / "data/output/filiacao_partidaria.csv.gz", ["titulo_eleitor", "cpf"], filiacoes)
+
+
+@pytest.fixture
+def ambiente_conserta(postgres_local, tmp_path, monkeypatch):
+    from urllib.parse import quote
+
+    binarios, sockets = postgres_local
+    monkeypatch.setenv("PATH", f"{binarios}{os.pathsep}{os.environ['PATH']}")
+    nome_banco = f"candidatura_{uuid.uuid4().hex}"
+    conexao = f"postgresql://postgres@/postgres?host={quote(str(sockets))}"
+    consulta_conserta(conexao, f'CREATE DATABASE "{nome_banco}";')
+    banco = f"postgresql://postgres@/{nome_banco}?host={quote(str(sockets))}"
+    projeto = Path(__file__).resolve().parents[1]
+    for arquivo in ("scripts/conserta-candidatura-2024.sh", "schema/candidatura.csv", "sql/urlid.sql"):
+        destino = tmp_path / arquivo
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(projeto / arquivo, destino)
+    prepara_dados_conserta(
+        tmp_path,
+        [{"titulo_eleitoral": "001234", "cpf": ""}],
+        [{"titulo_eleitor": "1234", "cpf": "11111111111"}],
+    )
+    return tmp_path, banco
+
+
+def executa_conserta(diretorio, banco):
+    ambiente = dict(os.environ, DATABASE_URL=banco)
+    return subprocess.run(
+        ["bash", "scripts/conserta-candidatura-2024.sh"],
+        cwd=diretorio,
+        env=ambiente,
+        capture_output=True,
+        check=True,
+        text=True,
+        timeout=10,
+    )
+
+
+class TestConsertaCandidatura:
+    @pytest.mark.parametrize("cpfs", [("11111111111", "11111111111"), ("11111111111", "22222222222")])
+    def test_grafias_do_mesmo_titulo_nao_multiplicam_candidaturas(self, ambiente_conserta, cpfs):
+        diretorio, banco = ambiente_conserta
+        prepara_dados_conserta(
+            diretorio,
+            [
+                {"ano": "2016", "titulo_eleitoral": "001234", "cpf": cpfs[0]},
+                {"ano": "2020", "titulo_eleitoral": "1234", "cpf": cpfs[1]},
+                {"titulo_eleitoral": "000001234", "cpf": ""},
+            ],
+            [],
+        )
+        executa_conserta(diretorio, banco)
+        with gzip.open(
+            diretorio / "data/output/candidatura_final.csv.gz", "rt", encoding="utf-8", newline=""
+        ) as entrada:
+            resultado = list(csv.DictReader(entrada))
+        assert len(resultado) == 3
+        por_sequencial = {registro["numero_sequencial"]: registro for registro in resultado}
+        assert por_sequencial["1"]["titulo_eleitoral"] == "001234"
+        assert por_sequencial["2"]["titulo_eleitoral"] == "1234"
+        assert por_sequencial["3"]["titulo_eleitoral"] == "000001234"
+        assert por_sequencial["1"]["cpf"] == cpfs[0]
+        assert por_sequencial["2"]["cpf"] == cpfs[1]
+        if cpfs[0] == cpfs[1]:
+            assert por_sequencial["3"]["cpf"] == cpfs[0]
+            assert consulta_conserta(banco, "SELECT COUNT(*) FROM titulo_cpf;") == "1"
+        else:
+            assert por_sequencial["3"]["cpf"] == por_sequencial["3"]["pessoa_uuid"] == ""
+            assert consulta_conserta(banco, "SELECT COUNT(*) FROM titulo_cpf;") == "0"
+
+    @pytest.mark.parametrize("titulo", ["", "#NE#"])
+    def test_titulo_sem_chave_nao_cruza(self, ambiente_conserta, titulo):
+        diretorio, banco = ambiente_conserta
+        prepara_dados_conserta(
+            diretorio,
+            [{"titulo_eleitoral": titulo, "cpf": "11111111111"}, {"titulo_eleitoral": titulo, "cpf": ""}],
+            [{"titulo_eleitor": titulo, "cpf": "22222222222"}],
+        )
+        executa_conserta(diretorio, banco)
+        assert consulta_conserta(banco, "SELECT COUNT(*) FROM titulo_cpf;") == "0"
+        assert consulta_conserta(banco, "SELECT COUNT(*) FROM candidatura_final;") == "2"
+        assert consulta_conserta(banco, "SELECT cpf FROM candidatura_final WHERE numero_sequencial = '2';") == ""
+
+    def test_conflito_entre_filiacao_e_historico_nao_preenche_cpf(self, ambiente_conserta):
+        diretorio, banco = ambiente_conserta
+        prepara_dados_conserta(
+            diretorio,
+            [
+                {"ano": "2020", "titulo_eleitoral": "1234", "cpf": "22222222222"},
+                {"titulo_eleitoral": "0001234", "cpf": ""},
+            ],
+            [{"titulo_eleitor": "001234", "cpf": "11111111111"}],
+        )
+        executa_conserta(diretorio, banco)
+        assert consulta_conserta(banco, "SELECT COUNT(*) FROM titulo_cpf;") == "0"
+        assert consulta_conserta(banco, "SELECT COUNT(*) FROM candidatura_final;") == "2"
+        assert consulta_conserta(banco, "SELECT cpf FROM candidatura_final WHERE numero_sequencial = '2';") == ""
+
+    def test_filiacao_usa_chave_numerica_unica(self, ambiente_conserta):
+        diretorio, banco = ambiente_conserta
+        executa_conserta(diretorio, banco)
+        assert consulta_conserta(banco, "SELECT cpf FROM candidatura_final;") == "11111111111"
+        with pytest.raises(subprocess.CalledProcessError):
+            consulta_conserta(banco, "INSERT INTO titulo_cpf SELECT * FROM titulo_cpf;")

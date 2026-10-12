@@ -217,6 +217,11 @@ pip install -r requirements-development.txt
 Os testes ficam em `tests/test_<dominio>.py`. `make test` executa a suíte completa e os doctests;
 use `make test TEST_ARGS="tests/test_candidatura.py -q"` para uma execução focada.
 
+Os testes de `scripts/conserta-candidatura-2024.sh` iniciam um PostgreSQL temporário, isolado por conexão local
+sem rede TCP, e executam o script com CSVs sintéticos. Os pacotes `postgresql` e `postgresql-contrib` estão
+incluídos no container de desenvolvimento; fora dele, instale-os e rode os testes sem privilégios de root.
+Sem os executáveis ou o suporte PostgreSQL do `rows`, esses testes são marcados como ignorados.
+
 Rode os testes:
 
 ```bash
