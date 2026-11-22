@@ -20,6 +20,7 @@
 "NM_URNA_CANDIDATO","nome_urna","Nome de urna do candidato"
 "NM_SOCIAL_CANDIDATO","nome_social","Nome social do candidato"
 "NR_CPF_CANDIDATO","cpf","Número do CPF do candidato"
+"NR_CNPJ_CANDIDATO","cnpj","CNPJ atribuído à campanha eleitoral após o pedido de registro de candidatura, usado para movimentação financeira e prestação de contas"
 "DS_EMAIL","email","Endereço de e-mail do candidato"
 "CD_SITUACAO_CANDIDATURA","codigo_situacao_candidatura","Código da situação do registro de candidatura do candidato"
 "DS_SITUACAO_CANDIDATURA","situacao_candidatura","Descrição da situação do registro de candidatura do candidato - pode assumir os valores “apto (apto para ir para urna)”, “inapto” (inapto para ir para urna) e “cadastrado” (registro de candidatura realizado, mas ainda não julgado)"

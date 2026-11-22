@@ -225,6 +225,7 @@ CREATE TABLE candidatura_final AS
           CASE WHEN r.titulo_chave IS NOT NULL THEN t.cpf END
         ELSE c.cpf
       END AS cpf,
+      c.cnpj,
       c.data_eleicao,
       c.data_nascimento,
       c.declara_bens,

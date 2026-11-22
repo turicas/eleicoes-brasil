@@ -50,6 +50,10 @@ Algumas etapas de normalização são necessárias para facilitar análises e co
     agrupadas em ordem alfabética.
   - A tabela histórica `candidatura` preserva seus nomes originais por compatibilidade com sistemas legados.
 
+O campo `cnpj` de candidatura é o CNPJ da campanha eleitoral, publicado pelo TSE em `NR_CNPJ_CANDIDATO` nos
+arquivos de 2022, 2024 e 2026. É exportado como texto, preservando zeros à esquerda; nos anos anteriores, fica
+vazio. O script de correção de CPFs preserva o CNPJ de cada registro, sem preenchê-lo a partir de outra campanha.
+
 O script `scripts/conserta-candidatura-2024.sh` cruza títulos pela mesma chave numérica usada no agrupamento,
 sem alterar o título original na saída. Para preencher um CPF ausente, exige título, nome normalizado e nascimento
 iguais no mesmo registro histórico com CPF, ou título e nome normalizado iguais na filiação. O nome é comparado com

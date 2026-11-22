@@ -608,7 +608,11 @@ class CandidaturaExtractor(Extractor):
             header_year = "1996"
         elif year in (2012, 2014, 2016):
             header_year = str(year)
-        elif year in (2018, 2020, 2022, 2024, 2026):
+        elif year in (2018, 2020):
+            header_year = "2018"
+        elif year == 2022:
+            header_year = "2022"
+        elif year in (2024, 2026):
             header_year = "2024"
         else:
             raise ValueError(
@@ -643,6 +647,7 @@ class CandidaturaExtractor(Extractor):
                 "data_nascimento": fix_data(row["data_nascimento"]),
                 "codigo_cargo": codigo_cargo,
                 "cpf": cpf,
+                "cnpj": fix_cnpj_cpf(row.get("cnpj", "")),
                 "nome": nome,  # TODO: analisar se deveríamos passar pelo menos por `limpa_nome()`
                 "nome_exibicao": fix_nome(nome),
                 "cargo": cargo,

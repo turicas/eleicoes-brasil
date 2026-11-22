@@ -22,6 +22,7 @@
 "composicao_legenda","text"
 "concorre_reeleicao","text"
 "cpf","text"
+"cnpj","text"
 "data_eleicao","date"
 "data_nascimento","date"
 "declara_bens","text"

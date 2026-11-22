@@ -379,6 +379,56 @@ def test_extracao_publica_preserva_header_tse_e_calcula_apresentacao(candidatura
     assert str(resultados[0]["pessoa_uuid"]) == "6bf49b6a-7d3f-5b93-85ad-485a15e69d14"
 
 
+@pytest.mark.parametrize("ano", [2018, 2020, 2022, 2024, 2026])
+def test_cnpj_na_extracao_respeita_formato_do_ano(ano, candidatura_identidade, tmp_path, monkeypatch):
+    from zipfile import ZipFile
+
+    from utils import TSEDialect
+
+    extractor = CandidaturaExtractor()
+    monkeypatch.setattr(settings, "DOWNLOAD_PATH", tmp_path)
+    metadados = extractor.get_headers(ano, None, f"consulta_cand_{ano}_SP.csv")
+    colunas = list(metadados["year_fields"])
+    assert ("NR_CNPJ_CANDIDATO" in [campo.nome_tse for campo in colunas]) == (ano >= 2022)
+    dados = {**candidatura_identidade, "ano": str(ano), "cnpj": "00123456000100"}
+    conteudo = StringIO()
+    escritor = csv.writer(conteudo, dialect=TSEDialect)
+    escritor.writerow([campo.nome_tse for campo in colunas])
+    escritor.writerow([dados.get(campo.nome_final, "") for campo in colunas])
+    destino = extractor.download_filename(ano)
+    destino.parent.mkdir(parents=True)
+    with ZipFile(destino, "w") as arquivo:
+        arquivo.writestr(f"consulta_cand_{ano}_SP.csv", conteudo.getvalue().encode("latin-1"))
+    resultado = list(extractor.extract(ano))
+    assert len(resultado) == 1
+    assert resultado[0]["cnpj"] == ("00123456000100" if ano >= 2022 else "")
+
+
+@pytest.mark.parametrize(
+    "cnpj,esperado",
+    [("00123456000100", "00123456000100"), ("", ""), ("#NULO", ""), ("#NULO#", ""), ("-4", ""), ("00000000000000", "")],
+)
+def test_cnpj_preserva_texto_e_normaliza_ausencia(candidatura_identidade, cnpj, esperado):
+    extractor = CandidaturaExtractor()
+    metadados = extractor.get_headers(2024, None, "consulta_cand_2024_SP.csv")
+    finais = [campo.nome_final for campo in metadados["final_fields"] if campo.nome_final]
+    dados = {**candidatura_identidade, "cnpj": cnpj}
+    resultado = extractor.convert_row(list(dados), finais)(list(dados.values()))
+    assert resultado["cnpj"] == esperado
+
+
+def test_cnpj_no_schema_e_dicionario():
+    import rows
+
+    extractor = CandidaturaExtractor()
+    assert extractor.schema["cnpj"] is rows.fields.TextField
+    with (settings.HEADERS_PATH / "candidatura_final.csv").open(encoding="utf-8", newline="") as entrada:
+        campo = next(campo for campo in csv.DictReader(entrada) if campo["nome_final"] == "cnpj")
+    assert "NR_CNPJ_CANDIDATO (2022)" in campo["descricao"]
+    assert "Coluna adicionada em 2022" in campo["descricao"]
+    assert "campanha eleitoral" in campo["descricao"]
+
+
 @pytest.fixture
 def candidatura_categorias():
     return {
@@ -732,6 +782,29 @@ class TestConsertaCandidatura:
             )
             == "11111111111,11111111111,-,11111111111,11111111111"
         )
+
+    def test_cnpj_da_campanha_e_preservado_ao_preencher_cpf(self, ambiente_conserta):
+        diretorio, banco = ambiente_conserta
+        prepara_dados_conserta(
+            diretorio,
+            [
+                {"ano": "2020", "titulo_eleitoral": "001", "cpf": "11111111111", "cnpj": "00123456000100"},
+                {"titulo_eleitoral": "1", "cnpj": "00987654000100"},
+                {"titulo_eleitoral": "1", "cnpj": ""},
+            ],
+            [],
+        )
+        executa_conserta(diretorio, banco)
+        with gzip.open(
+            diretorio / "data/output/candidatura_final.csv.gz", "rt", encoding="utf-8", newline=""
+        ) as entrada:
+            registros = list(csv.DictReader(entrada))
+        assert len(registros) == 3
+        por_sequencial = {registro["numero_sequencial"]: registro for registro in registros}
+        assert [por_sequencial[str(indice)]["cnpj"] for indice in (1, 2, 3)] == ["00123456000100", "00987654000100", ""]
+        assert all(registro["cpf"] == "11111111111" for registro in registros)
+        with (diretorio / "schema/candidatura.csv").open(encoding="utf-8", newline="") as entrada:
+            assert list(registros[0]) == [campo["field_name"] for campo in csv.DictReader(entrada)]
 
     def test_conflitos_sao_verificados_antes_de_nome_e_nascimento(self, ambiente_conserta):
         diretorio, banco = ambiente_conserta

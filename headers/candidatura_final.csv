@@ -11,6 +11,7 @@ turno,"Número do turno. Aparece no TSE como: NUM_TURNO (1994_BR), NR_TURNO (199
 sigla_unidade_eleitoral,"Sigla da Unidade Eleitoral (Em caso de eleição majoritária é a sigla da UF que o candidato concorre (texto) e em caso de eleição municipal é o código TSE do município (número)). Assume os valores especiais BR, ZZ e VT para designar, respectivamente, o Brasil, Exterior e Voto em Trânsito. Aparece no TSE como: SIGLA_UE (1994_BR), SG_UE (1996)."
 sigla_unidade_federativa,"Sigla da Unidade da Federação em que ocorreu a eleição. Aparece no TSE como: SIGLA_UF (1994_BR), SG_UF (1996)."
 ano,Ano da eleição. Aparece no TSE como: ANO_ELEICAO (1994_BR).
+cnpj,"CNPJ atribuído à campanha eleitoral após o pedido de registro de candidatura, usado para movimentação financeira e prestação de contas. Aparece no TSE como: NR_CNPJ_CANDIDATO (2022). Coluna adicionada em 2022."
 codigo_estado_civil,"Código do estado civil do candidato. Aparece no TSE como: CODIGO_ESTADO_CIVIL (1994_BR), CD_ESTADO_CIVIL (1996)."
 codigo_etnia,Código da etnia (cor/raça) do candidato (auto declaração). Aparece no TSE como: CD_COR_RACA (1996). Coluna adicionada em 1996.
 codigo_genero,"Código do sexo do candidato. Aparece no TSE como: CODIGO_SEXO (1994_BR), CD_GENERO (1996)."
