@@ -1,11 +1,13 @@
 #!/bin/bash
-# Script utilizado para preencher o campo `cpf` na tabela de candidaturas para 2024 com os dados de CPF das
-# candidaturas de anos anteriores e os dados de filiação partidária (que contém título eleitoral e CPF) coletados do
-# sistema disponibilizado pelo TSE em 2024.
+# Preenche CPFs ausentes nas candidaturas, inclusive 2024, usando candidaturas com CPF e filiação partidária.
+# Exige título + slug(nome) + nascimento no mesmo registro histórico, ou título + slug(nome) na filiação.
+# Só usa títulos associados a um único CPF nas duas fontes, antes de filtrar nome e nascimento.
+# Preserva CPFs já preenchidos e recalcula os UUIDs pelo SQL em todos os anos.
 #
 # Atenção: o arquivo `data/Filiacao.csv` gerado pelo scraper de filiação partidária é muito grande e, por isso, pode
 # é necessário simplificá-lo para rodar nesse script. Use o comando:
-#     python scripts/simplifica_filiacao.py data/Filiacao.csv data/output/filiacao_partidaria.csv.gz
+#     python scripts/simplifica_filiacao.py data/Filiacao.csv data/output/filiacao_partidaria_N.csv.gz
+#     # `N` é a n-ésima coleta usando o scraper.
 #
 # Além disso, pode ser útil juntar mais de um arquivo resultante desse processo, dado que o scraping pode retornar
 # resultados diferentes em execuções feitas em dias diferentes (e nem sempre a última execução terá todos os dados da
@@ -139,6 +141,56 @@ query="
 BEGIN;
 DROP TABLE IF EXISTS candidatura_final;
 CREATE TABLE candidatura_final AS
+  WITH candidaturas_preencher AS MATERIALIZED (
+    SELECT DISTINCT t.titulo_chave, t.cpf, c.nome, slug(c.nome) AS nome_chave, c.data_nascimento
+    FROM candidatura_orig AS c
+    INNER JOIN titulo_cpf AS t
+      ON NULLIF(REGEXP_REPLACE(c.titulo_eleitoral, '[^0-9]', '', 'g'), '')::bigint = t.titulo_chave
+    WHERE COALESCE(c.cpf, '') IN ('', '00000000004', '4', '-4')
+  ), titulos_preencher AS (
+    SELECT DISTINCT titulo_chave, cpf FROM candidaturas_preencher
+  ), historicos AS (
+    SELECT DISTINCT
+      t.titulo_chave,
+      slug(c.nome) AS nome_chave,
+      c.data_nascimento
+    FROM candidatura_orig AS c
+    INNER JOIN titulos_preencher AS t
+      ON NULLIF(REGEXP_REPLACE(c.titulo_eleitoral, '[^0-9]', '', 'g'), '')::bigint = t.titulo_chave
+    WHERE
+      COALESCE(c.cpf, '') NOT IN ('', '00000000004', '4', '-4')
+      AND c.data_nascimento IS NOT NULL
+  ), filiacoes AS MATERIALIZED (
+    -- Normaliza nomes apenas depois de limitar a filiação aos títulos com CPF único.
+    SELECT
+      t.titulo_chave,
+      f.nome
+    FROM filiacao_orig AS f
+    INNER JOIN titulos_preencher AS t
+      ON NULLIF(REGEXP_REPLACE(f.titulo_eleitor, '[^0-9]', '', 'g'), '')::bigint = t.titulo_chave
+      AND RIGHT('00000000000' || f.cpf, 11) = t.cpf
+    WHERE COALESCE(f.cpf, '') NOT IN ('', '00000000004', '4', '-4')
+  ), nomes_filiacao AS (
+    SELECT DISTINCT titulo_chave, slug(nome) AS nome_chave
+    FROM filiacoes
+  ), correspondencias AS (
+    SELECT c.titulo_chave, c.nome, c.data_nascimento
+    FROM candidaturas_preencher AS c
+    INNER JOIN historicos AS h
+      ON h.titulo_chave = c.titulo_chave
+      AND h.nome_chave = c.nome_chave
+      AND h.data_nascimento = c.data_nascimento
+    WHERE c.nome_chave <> ''
+
+    UNION
+
+    SELECT c.titulo_chave, c.nome, c.data_nascimento
+    FROM candidaturas_preencher AS c
+    INNER JOIN nomes_filiacao AS f
+      ON f.titulo_chave = c.titulo_chave
+      AND f.nome_chave = c.nome_chave
+    WHERE c.nome_chave <> ''
+  )
   SELECT
     CASE
       WHEN COALESCE(cpf, '') NOT IN ('', '00000000004', '4', '-4') THEN person_uuid(cpf, nome)
@@ -169,7 +221,8 @@ CREATE TABLE candidatura_final AS
       c.composicao_legenda,
       c.concorre_reeleicao,
       CASE
-        WHEN COALESCE(c.cpf, '') IN ('', '00000000004', '4', '-4') THEN t.cpf
+        WHEN COALESCE(c.cpf, '') IN ('', '00000000004', '4', '-4') THEN
+          CASE WHEN r.titulo_chave IS NOT NULL THEN t.cpf END
         ELSE c.cpf
       END AS cpf,
       c.data_eleicao,
@@ -232,6 +285,10 @@ CREATE TABLE candidatura_final AS
     LEFT JOIN titulo_cpf AS t
       ON NULLIF(REGEXP_REPLACE(c.titulo_eleitoral, '[^0-9]', '', 'g'), '')::bigint
        = t.titulo_chave
+    LEFT JOIN correspondencias AS r
+      ON r.titulo_chave = t.titulo_chave
+      AND r.nome = c.nome
+      AND r.data_nascimento IS NOT DISTINCT FROM c.data_nascimento
   ) AS t;
 COMMIT;
 "

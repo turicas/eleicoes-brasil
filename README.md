@@ -51,8 +51,12 @@ Algumas etapas de normalização são necessárias para facilitar análises e co
   - A tabela histórica `candidatura` preserva seus nomes originais por compatibilidade com sistemas legados.
 
 O script `scripts/conserta-candidatura-2024.sh` cruza títulos pela mesma chave numérica usada no agrupamento,
-sem alterar o título original na saída. Só usa mapeamentos com um único CPF por chave. Erros SQL interrompem a
-execução; importações são feitas em tabelas de preparação antes da substituição transacional. A proteção é por
+sem alterar o título original na saída. Para preencher um CPF ausente, exige título, nome normalizado e nascimento
+iguais no mesmo registro histórico com CPF, ou título e nome normalizado iguais na filiação. O nome é comparado com
+`slug` de `sql/urlid.sql`, sem aproximação de grafia. Nos dois caminhos, só usa títulos com um único CPF nas duas
+fontes, verificado antes de filtrar nome e nascimento; conflitos impedem o preenchimento. Preserva CPFs já preenchidos,
+processa todos os anos e recalcula os UUIDs pelo SQL. Erros SQL interrompem a execução; importações são feitas em
+tabelas de preparação antes da substituição transacional. A proteção é por
 etapa: uma falha preserva a tabela anterior daquela etapa, mas não reverte etapas já concluídas. Durante a
 importação, é necessário espaço para manter a tabela anterior e a nova simultaneamente.
 

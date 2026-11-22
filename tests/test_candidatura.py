@@ -577,11 +577,16 @@ def prepara_dados_conserta(diretorio, candidaturas, filiacoes):
             numero_sequencial=str(indice),
             nome="ANA MARIA",
             nome_exibicao="Ana Maria",
+            data_nascimento="1980-01-02",
         )
         registro.update(candidatura)
         registros.append(registro)
     grava_csv_conserta(diretorio / "data/output/candidatura.csv.gz", campos, registros)
-    grava_csv_conserta(diretorio / "data/output/filiacao_partidaria.csv.gz", ["titulo_eleitor", "cpf"], filiacoes)
+    grava_csv_conserta(
+        diretorio / "data/output/filiacao_partidaria.csv.gz",
+        ["titulo_eleitor", "cpf", "nome"],
+        [{"nome": "ANA MARIA", **filiacao} for filiacao in filiacoes],
+    )
 
 
 @pytest.fixture
@@ -621,6 +626,145 @@ def executa_conserta(diretorio, banco):
 
 
 class TestConsertaCandidatura:
+    def test_historico_exige_nome_e_nascimento_no_mesmo_registro(self, ambiente_conserta):
+        diretorio, banco = ambiente_conserta
+        historicos = [
+            {"ano": "2020", "titulo_eleitoral": "001", "cpf": "11111111111"},
+            {"ano": "2020", "titulo_eleitoral": "002", "cpf": "11111111111", "nome": "OUTRA PESSOA"},
+            {"ano": "2020", "titulo_eleitoral": "003", "cpf": "11111111111", "data_nascimento": "1981-01-02"},
+            {"ano": "2020", "titulo_eleitoral": "004", "cpf": "11111111111"},
+            {"ano": "2020", "titulo_eleitoral": "005", "cpf": "11111111111", "data_nascimento": ""},
+            {"ano": "2020", "titulo_eleitoral": "006", "cpf": "11111111111", "nome": ""},
+            {"ano": "2020", "titulo_eleitoral": "007", "cpf": "11111111111", "data_nascimento": "1981-01-02"},
+            {"ano": "2020", "titulo_eleitoral": "007", "cpf": "11111111111", "nome": "OUTRA PESSOA"},
+            {"ano": "2020", "titulo_eleitoral": "008", "cpf": "11111111111"},
+            {"ano": "2020", "titulo_eleitoral": "009", "cpf": "11111111111", "nome": "..."},
+            {"ano": "2020", "titulo_eleitoral": "010", "cpf": "11111111111", "nome": "ANA MARI"},
+        ]
+        alvos = [
+            {"titulo_eleitoral": "1", "nome": "ÁNA  MARIA"},
+            {"titulo_eleitoral": "2"},
+            {"titulo_eleitoral": "3"},
+            {"titulo_eleitoral": "4", "data_nascimento": ""},
+            {"titulo_eleitoral": "5"},
+            {"titulo_eleitoral": "6", "nome": ""},
+            {"titulo_eleitoral": "7"},
+            {"titulo_eleitoral": "8", "ano": "2014"},
+            {"titulo_eleitoral": "9", "nome": "..."},
+            {"titulo_eleitoral": "10"},
+        ]
+        prepara_dados_conserta(diretorio, historicos + alvos, [])
+        executa_conserta(diretorio, banco)
+        with gzip.open(
+            diretorio / "data/output/candidatura_final.csv.gz", "rt", encoding="utf-8", newline=""
+        ) as entrada:
+            registros = list(csv.DictReader(entrada))
+        assert len(registros) == len(historicos) + len(alvos)
+        por_sequencial = {int(registro["numero_sequencial"]): registro for registro in registros}
+        for indice, alvo in enumerate(alvos, start=len(historicos) + 1):
+            resultado = por_sequencial[indice]
+            if alvo["titulo_eleitoral"] in ("1", "8"):
+                assert resultado["cpf"] == "11111111111"
+                assert resultado["pessoa_uuid"] == consulta_conserta(
+                    banco, f"SELECT person_uuid('11111111111', '{alvo.get('nome', 'ANA MARIA')}');"
+                )
+            else:
+                assert resultado["cpf"] == resultado["pessoa_uuid"] == ""
+        assert all(por_sequencial[indice]["cpf"] == "11111111111" for indice in range(1, len(historicos) + 1))
+
+    def test_filiacao_exige_nome_mas_nao_nascimento(self, ambiente_conserta):
+        diretorio, banco = ambiente_conserta
+        candidaturas = [
+            {"titulo_eleitoral": "1", "nome": "ÁNA  MARIA", "data_nascimento": ""},
+            {"titulo_eleitoral": "2"},
+            {"titulo_eleitoral": "3"},
+            {"titulo_eleitoral": "4", "nome": ""},
+            {"titulo_eleitoral": "5", "nome": "..."},
+            {"titulo_eleitoral": "6", "cpf": "22222222222"},
+            {"titulo_eleitoral": "7", "nome": "ANA MARIA"},
+            {"titulo_eleitoral": "007", "cpf": "11111111111", "ano": "2020", "data_nascimento": "1981-01-02"},
+            {"titulo_eleitoral": "8"},
+        ]
+        filiacoes = [
+            {"titulo_eleitor": "001", "cpf": "11111111111", "nome": "ANA MARIA"},
+            {"titulo_eleitor": "001", "cpf": "11111111111", "nome": "ÁNA MARIA"},
+            {"titulo_eleitor": "002", "cpf": "11111111111", "nome": "OUTRA PESSOA"},
+            {"titulo_eleitor": "003", "cpf": "11111111111", "nome": ""},
+            {"titulo_eleitor": "004", "cpf": "11111111111", "nome": ""},
+            {"titulo_eleitor": "005", "cpf": "11111111111", "nome": "..."},
+            {"titulo_eleitor": "006", "cpf": "22222222222", "nome": "OUTRA PESSOA"},
+            {"titulo_eleitor": "007", "cpf": "11111111111", "nome": "ANA MARIA"},
+            {"titulo_eleitor": "008", "cpf": "11111111111", "nome": "ANA MARI"},
+        ]
+        prepara_dados_conserta(diretorio, candidaturas, filiacoes)
+        executa_conserta(diretorio, banco)
+        assert consulta_conserta(banco, "SELECT COUNT(*) FROM candidatura_final;") == str(len(candidaturas))
+        assert (
+            consulta_conserta(
+                banco,
+                "SELECT STRING_AGG(COALESCE(cpf, '-'), ',' ORDER BY numero_sequencial::integer) FROM candidatura_final;",
+            )
+            == "11111111111,-,-,-,-,22222222222,11111111111,11111111111,-"
+        )
+
+    def test_correspondencias_preservam_nascimento_e_nao_multiplicam_registros(self, ambiente_conserta):
+        diretorio, banco = ambiente_conserta
+        prepara_dados_conserta(
+            diretorio,
+            [
+                {"ano": "2020", "titulo_eleitoral": "001", "cpf": "11111111111"},
+                {"titulo_eleitoral": "1"},
+                {"titulo_eleitoral": "1", "data_nascimento": "1981-01-02"},
+                {"ano": "2020", "titulo_eleitoral": "002", "cpf": "11111111111"},
+                {"titulo_eleitoral": "2"},
+            ],
+            [
+                {"titulo_eleitor": "002", "cpf": "11111111111"},
+                {"titulo_eleitor": "002", "cpf": "11111111111", "nome": "ÁNA MARIA"},
+            ],
+        )
+        executa_conserta(diretorio, banco)
+        assert consulta_conserta(banco, "SELECT COUNT(*) FROM candidatura_final;") == "5"
+        assert (
+            consulta_conserta(
+                banco,
+                "SELECT STRING_AGG(COALESCE(cpf, '-'), ',' ORDER BY numero_sequencial::integer) FROM candidatura_final;",
+            )
+            == "11111111111,11111111111,-,11111111111,11111111111"
+        )
+
+    def test_conflitos_sao_verificados_antes_de_nome_e_nascimento(self, ambiente_conserta):
+        diretorio, banco = ambiente_conserta
+        candidaturas = [
+            {"titulo_eleitoral": "1"},
+            {"titulo_eleitoral": "2"},
+            {"titulo_eleitoral": "3"},
+            {"titulo_eleitoral": "4"},
+            {"titulo_eleitoral": "5"},
+            {"titulo_eleitoral": "001", "cpf": "22222222222", "nome": "OUTRA PESSOA", "data_nascimento": "1981-01-02"},
+            {"titulo_eleitoral": "002", "cpf": "11111111111"},
+            {"titulo_eleitoral": "002", "cpf": "22222222222", "nome": "OUTRA PESSOA"},
+            {"titulo_eleitoral": "004", "cpf": "-4"},
+            {"titulo_eleitoral": "005", "cpf": "11111111111"},
+        ]
+        filiacoes = [
+            {"titulo_eleitor": "001", "cpf": "11111111111"},
+            {"titulo_eleitor": "003", "cpf": "11111111111"},
+            {"titulo_eleitor": "003", "cpf": "22222222222", "nome": "OUTRA PESSOA"},
+            {"titulo_eleitor": "004", "cpf": "11111111111"},
+            {"titulo_eleitor": "005", "cpf": "-4", "nome": "OUTRA PESSOA"},
+        ]
+        prepara_dados_conserta(diretorio, candidaturas, filiacoes)
+        executa_conserta(diretorio, banco)
+        assert consulta_conserta(banco, "SELECT COUNT(*) FROM candidatura_final;") == str(len(candidaturas))
+        assert (
+            consulta_conserta(
+                banco,
+                "SELECT STRING_AGG(COALESCE(cpf, '-'), ',' ORDER BY numero_sequencial::integer) FROM candidatura_final;",
+            )
+            == "-,-,-,11111111111,11111111111,22222222222,11111111111,22222222222,11111111111,11111111111"
+        )
+
     @pytest.mark.parametrize("cpfs", [("11111111111", "11111111111"), ("11111111111", "22222222222")])
     def test_grafias_do_mesmo_titulo_nao_multiplicam_candidaturas(self, ambiente_conserta, cpfs):
         diretorio, banco = ambiente_conserta
