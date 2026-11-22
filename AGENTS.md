@@ -40,6 +40,7 @@
 
 ## Entidades e UUIDs
 
+- Nos cruzamentos entre tabelas deste projeto, use os UUIDs gerados por `sql/urlid.sql` como referência. A divergência entre `person_uuid` (SQL) e `gerar_pessoa_uuid` (Python) está documentada na docstring da função Python.
 - UUID identifica uma entidade, não uma linha de CSV nem necessariamente uma chave primária da saída. Uma pessoa ou candidatura pode aparecer em muitos registros.
 - Para UUID novo, defina e revise antes a entidade, o Raw ID estável, a versão e a URL de namespace. Use UUID v5 conforme a metodologia [URLid](https://urlid.org/); não invente identificadores a partir de campos instáveis.
 - Reutilize os UUIDs de pessoa e candidatura já existentes quando a entidade for a mesma. Ao encontrar entidade sem identificador definido, adicione `TODO` específico em vez de criar UUID especulativo.
